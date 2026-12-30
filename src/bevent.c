@@ -8,6 +8,26 @@
 #include <baresip.h>
 #include "core.h"
 
+/* Patch MinGW (2026-12-20) : strcasestr est une extension GNU absente de
+ * MinGW. Shim minimal local (voir progress.md). */
+#if defined(_WIN32)
+#include <string.h>
+static char *strcasestr(const char *haystack, const char *needle)
+{
+	const char *h, *n;
+	size_t nlen;
+
+	if (!*needle)
+		return (char *)haystack;
+	nlen = strlen(needle);
+	for (h = haystack; *h; h++) {
+		if (0 == strncasecmp(h, needle, nlen))
+			return (char *)h;
+	}
+	return NULL;
+}
+#endif
+
 
 enum {
 	EVENT_MAXSZ = 4096,
