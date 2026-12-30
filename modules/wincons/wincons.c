@@ -43,7 +43,14 @@ static void destructor(void *arg)
 		SetConsoleMode(GetStdHandle(STD_INPUT_HANDLE), st->mode);
 
 	st->run = false;
-	WaitForSingleObject(st->hThread, 5000);
+	/*
+	 * The input thread is blocked in ReadConsoleInput and cannot observe
+	 * st->run, so it will not exit on its own; do not wait long for it.
+	 * A brief wait is enough to let an in-progress key be pushed before
+	 * the message queue is released below. The thread is terminated with
+	 * the process.
+	 */
+	WaitForSingleObject(st->hThread, 100);
 	CloseHandle(st->hThread);
 
 	tmr_cancel(&st->tmr);
@@ -89,6 +96,22 @@ static DWORD WINAPI input_thread(LPVOID arg)
 		INPUT_RECORD buf[4];
 		DWORD i, count = 0;
 
+		/*
+		 * NOTE: do NOT stop this thread on the 'q' key. 'q' only
+		 * means "quit" as a standalone command, but it also appears
+		 * inside ordinary words (e.g. typing "/floorreq" ends with
+		 * 'q'); stopping the thread on any 'q' silently drops the
+		 * following Enter and every later key, leaving the CLI dead
+		 * while the rest of baresip keeps running. The thread is
+		 * stopped via st->run in the destructor.
+		 *
+		 * A non-blocking poll (PeekConsoleInput) was tried here to
+		 * make the thread exit promptly on shutdown, but in raw
+		 * console mode it re-delivers the pending key in a tight
+		 * loop and floods the message queue (infinite echo of a
+		 * single key). The blocking ReadConsoleInput is used instead;
+		 * the destructor only waits briefly before giving up.
+		 */
 		ReadConsoleInput(st->hstdin, buf, RE_ARRAY_SIZE(buf), &count);
 
 		for (i=0; i<count; i++) {
@@ -102,10 +125,6 @@ static DWORD WINAPI input_thread(LPVOID arg)
 
 				if (ch == '\r')
 					ch = '\n';
-
-				/* Special handling of 'q' (quit) */
-				if (ch == 'q')
-					st->run = false;
 
 				/*
 				 * The keys are read from a thread so we have
