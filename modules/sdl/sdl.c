@@ -27,6 +27,15 @@ struct vidisp_st {
 	struct mqueue *mq;
 	Uint32 flags;
 	bool quit;
+	/* Renater patch n°4: true when this display is the "slides"
+	 * content (see alloc()) */
+	bool slides;
+	/* Renater patch n°3: per-content window geometry (mirror of
+	 * modules/x11/x11.c, config key sdl_<content> = WxH+X+Y) */
+	struct geometry {
+		struct { int w; int h; } res;
+		struct { int x; int y; } pos;
+	} geom;
 };
 
 
@@ -152,6 +161,9 @@ static int alloc(struct vidisp_st **stp, const struct vidisp *vd,
 		 vidisp_resize_h *resizeh, void *arg)
 {
 	struct vidisp_st *st;
+	char cfg_key[32];
+	char cfg_geometry[64] = "";
+	struct pl w, h, x, y;
 	int err;
 
 	/* Not used by SDL */
@@ -167,6 +179,31 @@ static int alloc(struct vidisp_st **stp, const struct vidisp *vd,
 		return ENOMEM;
 
 	st->fullscreen = prm ? prm->fullscreen : false;
+
+	/* Renater patch n°4: remember the content type so display()
+	 * can hide the window on 2x2 keep-alive slides frames */
+	st->slides = prm && str_casecmp(prm->content, "slides") == 0;
+
+	/* Renater patch n°3: per-content window geometry, mirror of
+	 * modules/x11/x11.c alloc().
+	 * Example of expected lines in configuration file:
+	 *     sdl_main	1280x720+0+0
+	 *     sdl_slides	1280x720+1290+0
+	 * Absent or malformed key leaves geom at 0 => current behavior
+	 * (frame size + SDL_WINDOWPOS_CENTERED).
+	 */
+	re_snprintf(cfg_key, sizeof(cfg_key), "sdl_%s",
+		    (prm && str_isset(prm->content)) ? prm->content : "main");
+	(void)conf_get_str(conf_cur(), cfg_key,
+			   cfg_geometry, sizeof(cfg_geometry));
+	if (cfg_geometry[0] &&
+	    !re_regex(cfg_geometry, str_len(cfg_geometry),
+		      "[0-9]*x[0-9]*\\+[0-9]*\\+[0-9]*", &w, &h, &x, &y)) {
+		st->geom.res.w = pl_u32(&w);
+		st->geom.res.h = pl_u32(&h);
+		st->geom.pos.x = pl_u32(&x);
+		st->geom.pos.y = pl_u32(&y);
+	}
 
 	err = mqueue_alloc(&st->mq, mqueue_handler, st);
 	if (err)
@@ -198,6 +235,36 @@ static int display(struct vidisp_st *st, const char *title,
 	if (st->quit)
 		return ENODEV;
 
+	/* Renater patch n°4: some UAs
+	 * keep the slides channel alive permanently with tiny 2x2
+	 * frames, which keeps the slides window open forever. Hide
+	 * the window while such placeholder frames are received and
+	 * show it again as soon as a real slide stream resumes.
+	 * Threshold 32x32: below that it can only be a placeholder. */
+	if (st->slides) {
+		if (frame->size.w < 32 && frame->size.h < 32) {
+			if (st->window &&
+			    !(SDL_GetWindowFlags(st->window) &
+			      SDL_WINDOW_HIDDEN)) {
+				info("sdl: slides window hidden "
+				     "(keep-alive frame %u x %u)\n",
+				     frame->size.w, frame->size.h);
+				SDL_HideWindow(st->window);
+			}
+			debug("sdl: slides placeholder frame %u x %u "
+			      "(window not shown)\n",
+			      frame->size.w, frame->size.h);
+			return 0;
+		}
+		if (st->window &&
+		    (SDL_GetWindowFlags(st->window) & SDL_WINDOW_HIDDEN)) {
+			info("sdl: slides window shown "
+			     "(stream %u x %u resumed)\n",
+			     frame->size.w, frame->size.h);
+			SDL_ShowWindow(st->window);
+		}
+	}
+
 	format = match_fmt(frame->fmt);
 	if (format == SDL_PIXELFORMAT_UNKNOWN) {
 		warning("sdl: pixel format not supported (%s)\n",
@@ -218,6 +285,22 @@ static int display(struct vidisp_st *st, const char *title,
 
 	if (!st->window) {
 		char capt[256];
+		/* Renater patch n°3: window size + position from per-content
+		 * geometry (sdl_<content>); falls back to frame size +
+		 * SDL_WINDOWPOS_CENTERED when no geometry is configured.
+		 */
+		struct vidsz wsz = frame->size;
+		int px = SDL_WINDOWPOS_CENTERED;
+		int py = SDL_WINDOWPOS_CENTERED;
+
+		if (st->geom.res.w && st->geom.res.h) {
+			wsz.w = (uint32_t)st->geom.res.w;
+			wsz.h = (uint32_t)st->geom.res.h;
+		}
+		if (st->geom.pos.x || st->geom.pos.y) {
+			px = st->geom.pos.x;
+			py = st->geom.pos.y;
+		}
 
 		st->flags  = SDL_WINDOW_SHOWN | SDL_WINDOW_INPUT_FOCUS;
 		st->flags |= SDL_WINDOW_RESIZABLE;
@@ -234,10 +317,8 @@ static int display(struct vidisp_st *st, const char *title,
 				    frame->size.w, frame->size.h);
 		}
 
-		st->window = SDL_CreateWindow(capt,
-					      SDL_WINDOWPOS_CENTERED,
-					      SDL_WINDOWPOS_CENTERED,
-					      frame->size.w, frame->size.h,
+		st->window = SDL_CreateWindow(capt, px, py,
+					      wsz.w, wsz.h,
 					      st->flags);
 		if (!st->window) {
 			warning("sdl: unable to create sdl window: %s\n",
