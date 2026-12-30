@@ -495,6 +495,37 @@ out:
 
 
 /**
+ * Check whether every buffered packet carries the same RTP timestamp
+ *
+ * A static-timestamp stream (e.g. a parked/static mirror window captured at
+ * low fps) produces packets that all share a single timestamp, so the frame
+ * count (nf) never grows. Detecting that lets jbuf_get() release the packets
+ * instead of deadlocking while waiting for 'wish' frames that never come.
+ *
+ * @return true if the buffer holds at least one packet and all share a ts
+ */
+static bool jbuf_all_same_ts(const struct jbuf *jb)
+{
+	struct le *le;
+	uint32_t ts = 0;
+	bool first = true;
+
+	for (le = jb->packetl.head; le; le = le->next) {
+		const struct packet *p = le->data;
+
+		if (first) {
+			ts = p->hdr.ts;
+			first = false;
+		}
+		else if (p->hdr.ts != ts)
+			return false;
+	}
+
+	return !first;
+}
+
+
+/**
  * Get one packet from the jitter buffer
  *
  * @param jb   Jitter buffer
@@ -515,13 +546,30 @@ int jbuf_get(struct jbuf *jb, struct rtp_header *hdr, void **mem)
 	mtx_lock(jb->lock);
 	STAT_INC(n_get);
 
-	if (jb->nf <= jb->wish || !jb->packetl.head) {
-		DEBUG_INFO("not enough buffer packets - wait.. "
-			   "(n=%u wish=%u)\n", jb->n, jb->wish);
-		STAT_INC(n_underflow);
-		plot_jbuf_event(jb, 'U');
+	if (!jb->packetl.head) {
 		err = ENOENT;
 		goto out;
+	}
+
+	if (jb->nf <= jb->wish) {
+		/* Not enough frames buffered to smooth jitter. Normally we
+		 * wait for 'wish' frames. But if every buffered packet
+		 * carries the same RTP timestamp (a static-timestamp stream,
+		 * e.g. a parked mirror window captured at low fps), the frame
+		 * count never grows and we would deadlock waiting for 'wish'
+		 * frames that never come. Such a stream has no meaningful
+		 * jitter to smooth (identical frames at a fixed low rate), so
+		 * release as soon as a packet is available (pass-through)
+		 * instead of waiting for 'min' packets. */
+		if (!jbuf_all_same_ts(jb)) {
+			DEBUG_INFO("not enough buffer packets - wait.. "
+				   "(n=%u wish=%u nf=%u)\n",
+				   jb->n, jb->wish, jb->nf);
+			STAT_INC(n_underflow);
+			plot_jbuf_event(jb, 'U');
+			err = ENOENT;
+			goto out;
+		}
 	}
 
 	/* When we get one packet P[i], check that the next packet P[i+1]
@@ -569,6 +617,14 @@ int jbuf_get(struct jbuf *jb, struct rtp_header *hdr, void **mem)
 		DEBUG_INFO("reducing jitter buffer "
 			   "(nf=%u min=%u wish=%u max=%u)\n",
 			   jb->nf, jb->min, jb->wish, jb->max);
+		err = EAGAIN;
+	}
+	else if (jbuf_all_same_ts(jb)) {
+		/* Static-timestamp stream: the frame count (nf) never grows,
+		 * so the 'nf > wish' condition above never triggers and the
+		 * drain loop (rtprecv) would stop after a single packet.
+		 * Signal EAGAIN while packets remain so the whole buffered
+		 * frame (e.g. a multi-packet IDR) is released in one go. */
 		err = EAGAIN;
 	}
 
