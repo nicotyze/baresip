@@ -148,15 +148,13 @@ static int init_decoder(struct viddec_state *st, const char *name)
 		info("avcodec: decode: hardware accel disabled\n");
 	}
 
-	/* Disable error concealment: better to show a clean frozen frame
-	* than corrupted macroblocks when packets are lost.
-	* FF_EC_GUESS_MVS | FF_EC_DEBLOCK is the libavcodec default and
-	* is exactly what produces the horizontal band artifacts. */
-	st->ctx->error_concealment = 0;
-
-	/* Do not output incomplete or normally-hidden frames */
-	st->ctx->flags2  &= ~AV_CODEC_FLAG2_SHOW_ALL;
-
+	/* Renater patch n°5 (2026-12-22): revert of commit df3eeebe —
+	 * keep the FFmpeg default error concealment
+	 * (FF_EC_GUESS_MVS | FF_EC_DEBLOCK) and the default flags2.
+	 * On lossy paths (rdv.visio.renater.fr drops ~2 RTP packets/s +
+	 * IDR bursts) the concealment keeps the video "full", as in the
+	 * old 2021 build; EC=0 showed clean frozen frames instead, which
+	 * the user perceived as degraded quality. */
 
 	if (avcodec_open2(st->ctx, st->codec, NULL) < 0)
 		return ENOENT;
@@ -455,17 +453,15 @@ int avcodec_decode_h264(struct viddec_state *st, struct vidframe *frame,
 
  out:
 
-	if (err) {
-		/* Flush the avcodec internal state to prevent the decoder
-		 * from carrying over corrupt reference frames.
-		 */
-        avcodec_flush_buffers(st->ctx);
-        st->got_keyframe = false;
-	}
+	/* Renater patch n°5 (2026-12-22): revert of the flush-on-error
+	 * block added by commit df3eeebe — flushing the decoder state on
+	 * every decode error threw away the reference frames that error
+	 * concealment (restored in init_decoder) relies on. */
 
 	mbuf_rewind(st->mb);
 
 	st->frag = false;
+
 	return err;
 }
 
