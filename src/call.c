@@ -323,6 +323,10 @@ static int update_streams(struct call *call)
 	if (stream_is_ready(video_strm(call->slides))){
 		err |= bfcp_start(call->bfcp);
 		err |= video_update(call->slides, call->peer_uri);
+		/* Keep the slides TX off unless we hold the floor
+		 * (video_update restarted the source). */
+		if (!call->slides_floor)
+			video_stop_source(call->slides);
 	}
 	else
 		video_stop(call->slides);
@@ -822,9 +826,11 @@ static void call_decode_sip_autoanswer(struct call *call,
 
 /*
  * Called by the BFCP layer when the slides floor is granted or lost.
- * Only the state is tracked here; the media side (which source feeds
- * the slides stream) is handled separately so that the permanent
- * keep-alive stream is never interrupted.
+ * The slides video TX follows the floor state: the source starts on
+ * FloorRequestStatus Granted and stops on FloorRelease / denied /
+ * revocation, so that no slides RTP is sent unless we are presenting.
+ * (The slides m= line and the BFCP session stay active from call
+ * setup, so /floorreq works immediately.)
  */
 static void call_bfcp_floor_handler(bool granted, void *arg)
 {
@@ -833,6 +839,13 @@ static void call_bfcp_floor_handler(bool granted, void *arg)
 	info("call: slides floor %s\n", granted ? "granted" : "released");
 
 	call->slides_floor = granted;
+
+	if (call->slides) {
+		if (granted)
+			(void)video_start_source(call->slides);
+		else
+			video_stop_source(call->slides);
+	}
 
 	module_event("bfcp", granted ? "floor_granted" : "floor_released",
 		     call->ua, call, "%s", call->peer_uri);

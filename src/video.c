@@ -205,7 +205,7 @@ struct vidqent {
 
 
 static void request_picture_update(struct vrx *vrx);
-static void video_stop_source(struct video *v);
+void video_stop_source(struct video *v);
 
 
 static void vidqent_destructor(void *arg)
@@ -1535,7 +1535,7 @@ int video_start_display(struct video *v, const char *peer)
  *
  * @param v   Video object
  */
-static void video_stop_source(struct video *v)
+void video_stop_source(struct video *v)
 {
 	if (!v)
 		return;

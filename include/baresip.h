@@ -1459,6 +1459,7 @@ int  video_encoder_set(struct video *v, struct vidcodec *vc,
 		       int pt_tx, const char *params);
 int  video_update(struct video *v, const char *peer);
 int  video_start_source(struct video *v);
+void video_stop_source(struct video *v);
 int  video_start_display(struct video *v, const char *peer);
 void video_stop_display(struct video *v);
 void video_stop(struct video *v);
