@@ -538,7 +538,7 @@ static int media_alloc(struct menc_media **stp, struct menc_sess *sess,
 			goto out;
 
 		/* set our preferred crypto-suite */
-		str_ncpy(preferred_suite, default_suite, sizeof(default_suite));
+		str_ncpy(preferred_suite, default_suite, sizeof(preferred_suite));
 		conf_get_str(conf_cur(), "preferred_crypto_suite",
 			     preferred_suite, sizeof(preferred_suite));
 		err |= str_dup(&st->crypto_suite, preferred_suite);
